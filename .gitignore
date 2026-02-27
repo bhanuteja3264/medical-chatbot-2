@@ -1,0 +1,77 @@
+# ============================================================
+# Medical AI Chat Assistant — .gitignore
+# ============================================================
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+*.whl
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Secrets & environment files
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+_test_out*.txt
+test_result*.txt
+
+# External dependency repos (users clone themselves — 1.7 GB)
+deps/
+
+# Database files (generated at runtime)
+*.db
+*.sqlite
+*.sqlite3
+
+# Runtime data (patient conversations, uploads, records)
+data/_episodes/
+data/uploads/
+data/abha/
+data/knowledge_gaps/
+
+# Vector store indices (generated from MIMIC data)
+chroma_index/
+llama_index_storage/
+
+# MIMIC-IV dataset (users download separately)
+*.csv.gz
+
+# Logs
+*.log
+logs/
+
+# Docker
+docker-compose.override.yml
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Temp files
+*.bak
+*.tmp
+*.temp

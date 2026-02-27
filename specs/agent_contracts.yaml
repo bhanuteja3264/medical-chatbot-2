@@ -1,0 +1,445 @@
+# ===========================================================================
+# Agent Contracts – OpenSpec-style behaviour specifications
+# ===========================================================================
+#
+# Each agent declares:
+#   - id / class:        unique identifier and Python class path
+#   - description:       one-line purpose
+#   - inputs / outputs:  expected payload fields with types
+#   - constraints:       non-functional rules
+#   - sla:               latency & throughput targets
+#
+# These contracts serve as living documentation AND can be validated
+# programmatically (see tests/test_contracts.py).
+# ===========================================================================
+
+version: "1.0"
+spec_format: openspec
+
+agents:
+
+  # -----------------------------------------------------------------------
+  # L1 – Learning Agent (MedGemma)
+  # -----------------------------------------------------------------------
+  L1_LearningAgent:
+    class: agents.orchestrator.LearningAgent
+    description: "Runs MedGemma LLM inference with chain-of-thought reasoning"
+    inputs:
+      query:
+        type: string
+        required: true
+        description: "Natural-language clinical question"
+    outputs:
+      response:
+        type: string
+        description: "LLM-generated clinical answer"
+      reasoning:
+        type: list
+        description: "Chain-of-thought reasoning steps"
+      confidence:
+        type: float
+        range: [0.0, 1.0]
+        description: "Model confidence score"
+    constraints:
+      - "Must fall back gracefully when MedGemma model is unavailable"
+      - "Prompt must include clinical grounding instruction"
+      - "Response must not contain prescriptive drug recommendations"
+    sla:
+      max_latency_ms: 30000
+      availability: 0.99
+
+  # -----------------------------------------------------------------------
+  # L2 – Human-in-the-Loop Agent
+  # -----------------------------------------------------------------------
+  L2_HumanInLoopAgent:
+    class: agents.orchestrator.HumanInLoopAgent
+    description: "Monitors confidence; escalates low-confidence results to physician queue"
+    inputs:
+      confidence:
+        type: float
+        required: true
+        range: [0.0, 1.0]
+    outputs:
+      requires_physician_review:
+        type: boolean
+        description: "True when confidence < threshold"
+    constraints:
+      - "Threshold sourced from CONFIDENCE_HITL_THRESHOLD env var (default 0.75)"
+      - "Queue is append-only until physician review or explicit clear"
+    sla:
+      max_latency_ms: 10
+      availability: 0.999
+
+  # -----------------------------------------------------------------------
+  # L3 – Specialist Agents (via MultiAgentCoordinator)
+  # -----------------------------------------------------------------------
+  L3_Coordinator:
+    class: agents.specialists.coordinator.MultiAgentCoordinator
+    description: "Scores query relevance and dispatches to specialist agents in parallel"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      specialist_cardiology:
+        type: object
+        description: "Cardiology specialist results (ICD, SNOMED)"
+      specialist_nephrology:
+        type: object
+        description: "Nephrology specialist results"
+      specialist_hematology:
+        type: object
+        description: "Hematology specialist results"
+      specialist_icu:
+        type: object
+        description: "ICU specialist results"
+    constraints:
+      - "Only dispatches to specialists with relevance_score >= 0.1"
+      - "Uses asyncio.gather for parallel execution"
+    sla:
+      max_latency_ms: 15000
+      availability: 0.98
+
+  L3_Cardiology:
+    class: agents.specialists.cardiology.CardiologyAgent
+    description: "Cardiac domain specialist – ICD I0-I5, SNOMED cardiac concepts"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      icd_codes:
+        type: list
+        description: "Matching cardiac ICD codes"
+      snomed_concepts:
+        type: list
+        description: "SNOMED cardiac concepts from vector search"
+    constraints:
+      - "Only returns ICD codes with prefixes I0-I5"
+      - "Max 20 ICD results per query"
+    sla:
+      max_latency_ms: 10000
+
+  L3_Nephrology:
+    class: agents.specialists.nephrology.NephrologyAgent
+    description: "Renal domain specialist – ICD N0-N4, SNOMED renal concepts"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      icd_codes:
+        type: list
+      snomed_concepts:
+        type: list
+    constraints:
+      - "Only returns ICD codes with prefixes N0-N4"
+    sla:
+      max_latency_ms: 10000
+
+  L3_Hematology:
+    class: agents.specialists.hematology.HematologyAgent
+    description: "Blood disorders specialist – ICD D5-D8/C81-C95"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      icd_codes:
+        type: list
+      snomed_concepts:
+        type: list
+    constraints:
+      - "Only returns ICD codes with prefixes D5-D8, C81-C95"
+    sla:
+      max_latency_ms: 10000
+
+  L3_ICU:
+    class: agents.specialists.icu.ICUAgent
+    description: "Critical care specialist – sepsis, respiratory failure, ventilation"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      icd_codes:
+        type: list
+      snomed_concepts:
+        type: list
+    constraints:
+      - "Only returns ICD codes with prefixes A40, A41, J96, R65, T81"
+    sla:
+      max_latency_ms: 10000
+
+  # -----------------------------------------------------------------------
+  # L4 – Environment State Agent
+  # -----------------------------------------------------------------------
+  L4_EnvironmentState:
+    class: agents.environment_state.EnvironmentStateAgent
+    description: "Streams EventLog for patient timeline and detects escalation patterns"
+    inputs:
+      patient_id:
+        type: string
+        required: false
+        description: "Patient identifier for EventLog lookup"
+    outputs:
+      timeline:
+        type: list
+        description: "Chronological list of patient events (max 50)"
+      patterns:
+        type: object
+        description: "Detected escalation patterns"
+    constraints:
+      - "Skips processing when patient_id is empty"
+      - "Timeline capped at 50 most recent events"
+      - "Detects escalation keywords: icu, intubat, ventilat, code, pressors"
+    sla:
+      max_latency_ms: 5000
+
+  # -----------------------------------------------------------------------
+  # L5 – Decision Maker Agent
+  # -----------------------------------------------------------------------
+  L5_DecisionMaker:
+    class: agents.decision_maker.DecisionMakerAgent
+    description: "Scores query complexity and selects information depth"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      complexity:
+        type: float
+        range: [0.0, 1.0]
+        description: "Complexity score"
+      depth:
+        type: string
+        enum: ["brief", "standard", "detailed"]
+        description: "Selected information depth"
+      needs_specialists:
+        type: boolean
+    constraints:
+      - ">=0.6 complexity → detailed, >=0.3 → standard, else brief"
+      - "Complexity factors: token count, pattern matching, question marks"
+    sla:
+      max_latency_ms: 50
+
+  # -----------------------------------------------------------------------
+  # L6 – Abductive Reasoning Agent
+  # -----------------------------------------------------------------------
+  L6_AbductiveReasoning:
+    class: agents.reasoning.AbductiveReasoningAgent
+    description: "Extracts clinical findings, generates ranked diagnostic hypotheses"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      findings:
+        type: list
+        description: "Extracted clinical findings from query"
+      hypotheses:
+        type: list
+        description: "Ranked diagnostic hypotheses with coverage and specificity scores"
+    constraints:
+      - "Searches CNM1 table for keyword matches"
+      - "Falls back to SNOMED vector search when CNM1 yields no results"
+      - "Ranks by coverage + specificity composite score"
+    sla:
+      max_latency_ms: 10000
+
+  # -----------------------------------------------------------------------
+  # L7 – RL Feedback Agent
+  # -----------------------------------------------------------------------
+  L7_RLFeedback:
+    class: agents.rl_agent.RLFeedbackAgent
+    description: "REINFORCE policy gradient with linear features for response quality scoring"
+    inputs:
+      response:
+        type: string
+        required: true
+    outputs:
+      quality:
+        type: float
+        range: [0.0, 1.0]
+        description: "Predicted quality score via sigmoid policy"
+    constraints:
+      - "5 features: response_length, has_citations, has_hypotheses, confidence, specialist_count"
+      - "EMA baseline with decay=0.95"
+      - "Learning rate 0.01"
+      - "Feedback stored in feedback_log for audit"
+    sla:
+      max_latency_ms: 10
+
+  # -----------------------------------------------------------------------
+  # L8 – Ontology Agent
+  # -----------------------------------------------------------------------
+  L8_Ontology:
+    class: agents.ontology.OntologyAgent
+    description: "Resolves ICD codes, SNOMED concepts, and SCT_REL relationships"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      icd_codes:
+        type: list
+        description: "Matched ICD codes from G_ICD table"
+      snomed_concepts:
+        type: list
+        description: "Matched SNOMED concepts from H_SCT_Node + vector search"
+      relations:
+        type: list
+        description: "SCT_REL relationship triples"
+    constraints:
+      - "ICD lookup uses case-insensitive regex on ICD_Code_Title"
+      - "SNOMED search combines table regex + SemanticMemory vector retrieval"
+      - "Relation traversal limited to direct relationships"
+    sla:
+      max_latency_ms: 12000
+
+  # -----------------------------------------------------------------------
+  # L9 – Dialogue Context Agent
+  # -----------------------------------------------------------------------
+  L9_DialogueContext:
+    class: agents.dialogue_context.DialogueContextAgent
+    description: "Retrieves conversation history and detects follow-up queries"
+    inputs:
+      query:
+        type: string
+        required: true
+      session_id:
+        type: string
+        required: true
+    outputs:
+      dialogue_history:
+        type: list
+        description: "Prior conversation turns from EpisodicMemory"
+      is_followup:
+        type: boolean
+        description: "True when query references prior context"
+    constraints:
+      - "Follow-up detection via keyword set (also, additionally, what about, previously, etc.)"
+      - "Stores current query in episodic memory after retrieval"
+    sla:
+      max_latency_ms: 5000
+
+  # -----------------------------------------------------------------------
+  # L10 – Parallel Task Agent
+  # -----------------------------------------------------------------------
+  L10_ParallelTask:
+    class: agents.parallel_task.ParallelTaskAgent
+    description: "Decomposes compound queries and runs sub-tasks in parallel"
+    inputs:
+      query:
+        type: string
+        required: true
+    outputs:
+      sub_results:
+        type: list
+        description: "Results from each decomposed sub-task"
+    constraints:
+      - "Splits on: 'and also', 'additionally', 'furthermore', semicolons, question marks"
+      - "Filters fragments shorter than 10 characters"
+      - "Each sub-task routed through OntologyAgent"
+    sla:
+      max_latency_ms: 20000
+
+  # -----------------------------------------------------------------------
+  # L11 – Dialogue Manager Agent
+  # -----------------------------------------------------------------------
+  L11_DialogueManager:
+    class: agents.dialogue_manager.DialogueManagerAgent
+    description: "Manages turn tracking, clarification detection, and response formatting"
+    inputs:
+      query:
+        type: string
+        required: true
+      response:
+        type: string
+        required: true
+    outputs:
+      formatted_response:
+        type: string
+        description: "Merged and formatted final response with sections"
+      turn_number:
+        type: integer
+        description: "Current conversation turn"
+      needs_clarification:
+        type: boolean
+    constraints:
+      - "Detects clarification needs: short queries, ambiguous pronouns"
+      - "Formats sections: main response, hypotheses, ICD codes, SNOMED, specialist summaries"
+    sla:
+      max_latency_ms: 100
+
+  # -----------------------------------------------------------------------
+  # L12 – P2P Mesh Agent
+  # -----------------------------------------------------------------------
+  L12_P2PMesh:
+    class: agents.p2p_mesh.P2PMeshAgent
+    description: "Peer-to-peer agent messaging with registry, send, and broadcast"
+    inputs:
+      target_agent:
+        type: string
+        description: "Destination agent ID for direct send"
+      message:
+        type: object
+        description: "AgentMessage to deliver"
+    outputs:
+      delivery_status:
+        type: string
+        enum: ["delivered", "not_found", "error"]
+    constraints:
+      - "Agents must register before receiving messages"
+      - "Broadcast sends to all registered agents except exclusion set"
+      - "All messages logged for audit via get_stats()"
+    sla:
+      max_latency_ms: 50
+      availability: 0.999
+
+# ===========================================================================
+# Graph Contracts
+# ===========================================================================
+
+graphs:
+  clinical_graph:
+    class: graphs.clinical_graph
+    description: "9-node LangGraph state machine for clinical reasoning"
+    nodes:
+      - input_guard
+      - context_retrieval
+      - abductive_reasoning
+      - specialist_dispatch
+      - synthesis
+      - self_reflection
+      - hitl_check
+      - output_guard
+      - deliver
+    execution_order: sequential
+    entry_point: input_guard
+    constraints:
+      - "Short-circuits on blocked input (unsafe/drug recommendation)"
+      - "Falls back to sequential runner when langgraph not installed"
+      - "Self-reflection loop limited to MAX_REFLECTION_ITERATIONS"
+
+# ===========================================================================
+# API Contracts
+# ===========================================================================
+
+api:
+  endpoints:
+    - path: "POST /chat"
+      request: api.schemas.ChatRequest
+      response: api.schemas.ChatResponse
+      description: "Process clinical query through graph pipeline"
+    - path: "WebSocket /ws"
+      description: "Streaming clinical chat with node-by-node progress"
+    - path: "GET /health"
+      response: api.schemas.HealthResponse
+      description: "Service health and agent readiness"
+    - path: "GET /hitl/queue"
+      response: api.schemas.HITLQueueResponse
+      description: "Pending physician review items"
+    - path: "POST /hitl/review/{trace_id}"
+      request: api.schemas.FeedbackRequest
+      description: "Submit physician review for a specific item"

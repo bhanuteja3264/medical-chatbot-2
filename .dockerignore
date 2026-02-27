@@ -1,0 +1,10 @@
+.git
+.venv
+__pycache__
+*.pyc
+*.pyo
+.env
+deps/
+*.egg-info
+.pytest_cache
+data/_episodes/

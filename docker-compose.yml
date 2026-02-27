@@ -1,0 +1,159 @@
+# docker-compose.yml – Medical AI Chat Assistant
+# Usage:
+#   docker-compose up -d          # start all services
+#   docker-compose logs -f api    # tail API logs
+#   docker-compose down           # stop all
+
+version: "3.9"
+
+services:
+  # -------------------------------------------------------------------
+  # PostgreSQL – primary relational database
+  # -------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-medical_ai}
+      POSTGRES_USER: ${POSTGRES_USER:-medical_ai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medical_ai"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------
+  # Redis – caching / working memory
+  # -------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------
+  # ChromaDB – vector store
+  # -------------------------------------------------------------------
+  chromadb:
+    image: chromadb/chroma:latest
+    ports:
+      - "8100:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+    environment:
+      - ANONYMIZED_TELEMETRY=false
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------
+  # MCP Server – Model Context Protocol
+  # -------------------------------------------------------------------
+  mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: >
+      python -m mcp.server
+    ports:
+      - "8765:8765"
+    env_file:
+      - .env
+    environment:
+      - MCP_SERVER_HOST=0.0.0.0
+      - MCP_SERVER_PORT=8765
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------
+  # FastAPI – main REST / WebSocket API
+  # -------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: >
+      uvicorn api.main:app
+      --host 0.0.0.0
+      --port 8000
+      --workers ${API_WORKERS:-4}
+      --timeout-keep-alive 120
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-medical_ai}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-medical_ai}
+      # Production backend selections for horizontal scaling
+      - AUTH_BACKEND=db
+      - HITL_BACKEND=db
+      - CHROMA_MODE=client
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      - RATE_LIMIT_STORAGE=redis
+    volumes:
+      - ${MIMIC_DATA_ROOT:-./data}:/data/mimic:ro
+      - ${CHROMA_PERSIST_DIR:-./chroma_index}:/data/chroma:ro
+      - ${LLAMA_INDEX_STORAGE_DIR:-./llama_index_storage}:/data/llama_index:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------
+  # HITL Dashboard – Streamlit physician review UI
+  # -------------------------------------------------------------------
+  hitl-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: >
+      streamlit run hitl/dashboard.py
+      --server.port 8501
+      --server.address 0.0.0.0
+      --server.headless true
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  chroma_data:
